@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Jeffrey's Shift - Final Fix</title>
+    <style>
+        * { box-sizing: border-box; touch-action: none; user-select: none; }
+        body { margin: 0; background: #000; color: #fff; font-family: 'Courier New', monospace; overflow: hidden; }
+        #game-view { position: relative; width: 100vw; height: 55vh; overflow: hidden; background: #1a1e2e; border-bottom: 4px solid #222; }
+        canvas { position: absolute; }
+        #hud { position: absolute; top: 10px; left: 10px; z-index: 50; text-shadow: 2px 2px #000; font-size: 12px; }
+        #minimap { position: absolute; top: 10px; right: 10px; width: 90px; height: 120px; border: 1px solid #fff; background: rgba(0,0,0,0.8); z-index: 50; }
+        
+        #controls { height: 45vh; background: #111; display: grid; grid-template-columns: 1fr 1.2fr; padding: 10px; gap: 10px; }
+        .action-group { display: grid; grid-template-rows: 1fr 1fr; gap: 10px; }
+        .move-group { display: grid; grid-template-areas: ". up ." "left down right"; gap: 8px; }
+        .btn { background: #222; border: 2px solid #444; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-weight: bold; color: white; box-shadow: 0 4px #000; }
+        .btn:active { background: #444; transform: translateY(2px); box-shadow: 0 2px #000; }
+        .btn-e { background: #4b3621; border-color: #ffd700; color: #ffd700; }
+        .btn-f { background: #1a3a5a; border-color: #4682b4; color: #add8e6; }
+        .up { grid-area: up; } .down { grid-area: down; } .left { grid-area: left; } .right { grid-area: right; }
+
+        #game-over { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000; display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 1000; }
+        #qte-wrap { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 180px; height: 30px; border: 2px solid #fff; background: #000; display: none; z-index: 100; }
+        #qte-bar { position: absolute; left: 0; width: 10px; height: 100%; background: #fff; }
+        #qte-zone { position: absolute; left: 60px; width: 60px; height: 100%; background: #0f0; opacity: 0.5; }
+
+        #book { position: fixed; top: 10%; left: 10%; width: 80%; height: 50%; background: #fdf5e6; border: 6px solid #8b4513; color: #222; display: none; z-index: 200; padding: 15px; border-radius: 5px; font-size: 14px; }
+    </style>
+</head>
+<body>
+
+<div id="game-view">
+    <canvas id="gameCanvas"></canvas>
+    <div id="hud">NOITE 1 | <span id="timer">01:20</span> | DIÁRIOS: <span id="d-count">0</span>/3</div>
+    <canvas id="minimap" width="90" height="120"></canvas>
+    <div id="qte-wrap"><div id="qte-zone"></div><div id="qte-bar"></div></div>
+    
+    <div id="game-over">
+        <h1 style="color: red;">VOCÊ FOI PEGO!</h1>
+        <button class="btn btn-e" style="padding: 15px 30px;" onclick="location.reload()">REINICIAR</button>
+    </div>
+
+    <div id="book" onclick="this.style.display='none'">
+        <h3 id="b-title">Diário</h3>
+        <p id="b-text"></p>
+        <p style="font-size: 10px; color: #555;">(Toque para fechar)</p>
+    </div>
+</div>
+
+<div id="controls">
+    <div class="action-group">
+        <div class="btn btn-e" onclick="interact()">INTERAGIR</div>
+        <div class="btn btn-f" onclick="toggleFlash()">LANTERNA</div>
+    </div>
+    <div class="move-group">
+        <div class="btn up" onclick="handleMove('up')">UP</div>
+        <div class="btn left" onclick="handleMove('left')">LEFT</div>
+        <div class="btn down" onclick="handleMove('down')">DOWN</div>
+        <div class="btn right" onclick="handleMove('right')">RIGHT</div>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const mCtx = document.getElementById('minimap').getContext('2d');
+
+const W = 1000, H = 1200;
+canvas.width = W; canvas.height = H;
+
+let player = { x: 500, y: 1100, w: 25, h: 25, hide: false, flash: true, speed: 24, alive: true };
+let gameTime = 80, diaries = 0, qteActive = false, qtePos = 0, qteDir = 6;
+
+// MAPA COM SAÍDA ABERTA (O vão central no topo)
+const walls = [
+    {x: 0, y: 0, w: 400, h: 50},   // Topo Esquerda
+    {x: 600, y: 0, w: 400, h: 50}, // Topo Direita (Vão de 200px no meio)
+    {x: 0, y: 0, w: 50, h: 1200},  // Esquerda
+    {x: 950, y: 0, w: 50, h: 1200}, // Direita
+    {x: 0, y: 1150, w: 1000, h: 50}, // Baixo
+    {x: 50, y: 350, w: 350, h: 40}, 
+    {x: 600, y: 350, w: 350, h: 40},
+    {x: 450, y: 600, w: 100, h: 250},
+    {x: 700, y: 800, w: 250, h: 40}
+];
+
+const props = [
+    {x: 100, y: 150, type: 'lixo', msg: "O incidente com o Ivan... Michael não mediu as consequências. Elizabeth também se foi. Minha família está em pedaços."},
+    {x: 850, y: 900, type: 'lixo', msg: "O traje de coelho amarelo é a chave. Eles me seguem sem medo. Jeffrey, você está andando sobre túmulos."},
+    {x: 150, y: 1000, type: 'lixo', msg: "A Noite 5 revelará a verdade. A cozinha guarda o segredo da liberdade das almas."},
+    {x: 400, y: 450, type: 'hide', col: 'pink'},
+    {x: 200, y: 700, type: 'hide', col: 'white'},
+    {x: 800, y: 200, type: 'hide', col: '#a06d92'}
+];
+
+// SPAWN BEM LONGE E VELOCIDADE AJUSTADA
+let anims = [
+    {id:'Freddy', x:500, y:80, col:'#4b3621', s:0.8, range: 220},
+    {id:'Bonnie', x:80, y:80, col:'#4b0082', s:1.1, angle:0, range: 250},
+    {id:'Chica', x:920, y:80, col:'#ffff00', s:0.9, range: 230}
+];
+
+function checkCol(nx, ny) {
+    for(let w of walls) if(nx < w.x+w.w && nx+25 > w.x && ny < w.y+w.h && ny+25 > w.y) return true;
+    return false;
+}
+
+function updateAI() {
+    if(!player.alive) return;
+    anims.forEach(a => {
+        let dist = Math.hypot(player.x - a.x, player.y - a.y);
+        let nx = a.x, ny = a.y;
+        
+        // Perseguição só se não estiver escondido e dentro do campo de visão reduzido
+        if(!player.hide && dist < a.range) {
+            nx += (player.x - a.x) / dist * a.s;
+            ny += (player.y - a.y) / dist * a.s;
+        } else {
+            nx += (Math.random() - 0.5) * 5;
+            ny += (Math.random() - 0.5) * 5;
+        }
+
+        if(!checkCol(nx, ny)) { a.x = nx; a.y = ny; }
+        if(dist < 25 && !player.hide) { player.alive = false; document.getElementById('game-over').style.display = 'flex'; }
+    });
+}
+
+function draw() {
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,W,H);
+    
+    let camX = Math.max(0, Math.min(player.x - window.innerWidth/2, W - window.innerWidth));
+    let camY = Math.max(0, Math.min(player.y - (window.innerHeight*0.55)/2, H - (window.innerHeight*0.55)));
+    ctx.translate(-camX, -camY);
+
+    ctx.fillStyle = "#1a1e2e"; ctx.fillRect(0,0,W,H);
+    
+    // Desenhar Saída (Brilho Verde)
+    ctx.fillStyle = "rgba(0, 255, 0, 0.2)";
+    ctx.fillRect(400, 0, 200, 50);
+
+    walls.forEach(w => {
+        ctx.fillStyle = "#000"; ctx.fillRect(w.x, w.y, w.w, w.h);
+        ctx.strokeStyle = "#333"; ctx.lineWidth = 2; ctx.strokeRect(w.x+2, w.y+2, w.w-4, w.h-4);
+    });
+
+    props.forEach(p => {
+        ctx.fillStyle = p.col || "gray"; ctx.fillRect(p.x, p.y, 40, 40);
+        ctx.strokeStyle = "#fff"; ctx.strokeRect(p.x, p.y, 40, 40);
+    });
+
+    anims.forEach(a => {
+        ctx.fillStyle = a.col; ctx.beginPath(); ctx.arc(a.x, a.y, 18, 0, 7); ctx.fill();
+    });
+
+    if(!player.hide && player.alive) {
+        ctx.fillStyle = "cyan"; ctx.fillRect(player.x, player.y, player.w, player.h);
+        if(player.flash) { ctx.fillStyle = "rgba(255,255,200,0.1)"; ctx.beginPath(); ctx.arc(player.x+12, player.y+12, 110, 0, 7); ctx.fill(); }
+    }
+
+    if(qteActive) {
+        qtePos += qteDir;
+        if(qtePos > 170 || qtePos < 0) qteDir *= -1;
+        document.getElementById('qte-bar').style.left = qtePos + 'px';
+    }
+
+    updateAI();
+    drawMinimap();
+    requestAnimationFrame(draw);
+}
+
+function drawMinimap() {
+    mCtx.fillStyle = "#000"; mCtx.fillRect(0,0,90,120);
+    mCtx.fillStyle = "cyan"; mCtx.fillRect(player.x/11, player.y/10, 4, 4);
+    anims.forEach(a => { mCtx.fillStyle = "red"; mCtx.fillRect(a.x/11, a.y/10, 3, 3); });
+    mCtx.fillStyle = "lime"; mCtx.fillRect(400/11, 0, 200/11, 5); // Saída no minimapa
+}
+
+function handleMove(d) {
+    if(!player.alive || qteActive) return;
+    if(player.hide && d === 'down') { player.hide = false; return; }
+    if(player.hide) return;
+
+    let nx = player.x, ny = player.y;
+    if(d==='up') ny -= player.speed; if(d==='down') ny += player.speed;
+    if(d==='left') nx -= player.speed; if(d==='right') nx += player.speed;
+
+    if(!checkCol(nx, ny)) {
+        player.x = nx; player.y = ny;
+    }
+
+    // Condição de Vitória: No topo pelo vão central com tempo zerado
+    if(gameTime <= 0 && player.y < 20 && player.x > 400 && player.x < 600) {
+        alert("VOCÊ SOBREVIVEU À NOITE 1!");
+        location.reload();
+    }
+}
+
+function interact() {
+    if(qteActive) {
+        if(qtePos >= 60 && qtePos <= 120) { player.hide = true; }
+        qteActive = false; document.getElementById('qte-wrap').style.display = 'none';
+        return;
+    }
+
+    props.forEach(p => {
+        if(Math.hypot(player.x - p.x, player.y - p.y) < 60) {
+            if(p.type === 'lixo') {
+                diaries++; document.getElementById('d-count').innerText = diaries;
+                document.getElementById('book').style.display = 'block';
+                document.getElementById('b-text').innerText = p.msg;
+            } else {
+                qteActive = true; qtePos = 0; document.getElementById('qte-wrap').style.display = 'block';
+            }
+        }
+    });
+}
+
+function toggleFlash() { player.flash = !player.flash; }
+
+setInterval(() => {
+    if(gameTime > 0 && player.alive) {
+        gameTime--;
+        document.getElementById('timer').innerText = `00:${gameTime < 10 ? '0' : ''}${gameTime}`;
+    } else if(gameTime === 0) {
+        document.getElementById('timer').innerText = "SAIA PELO TOPO!";
+    }
+}, 1000);
+
+draw();
+</script>
+</body>
+  </html>
+  
